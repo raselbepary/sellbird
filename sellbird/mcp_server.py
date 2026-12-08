@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import os
 import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from sellbird import dashboard_instance
-from sellbird.dashboard_auth import TokenError, load_or_create_token
+from sellbird.dashboard_auth import TOKEN_RE, TokenError, load_or_create_token
 from sellbird.paths import PROJECT_ROOT
 from sellbird.workspace_home import NotOnHosted
 
@@ -71,6 +72,22 @@ def base_url(host: str, port: int) -> str:
     return f"http://{host}:{port}/"
 
 
+REMOTE_URL_ENV = "SELLBIRD_REMOTE_URL"
+REMOTE_TOKEN_ENV = "SELLBIRD_AGENT_TOKEN"
+
+
+def remote_dashboard() -> tuple[str, str] | None:
+    """(base, agent token) for a dashboard on a server, or None to use the
+    local one. Only https is accepted, and the token must be well formed."""
+    url = (os.environ.get(REMOTE_URL_ENV) or "").strip()
+    if not url:
+        return None
+    token = (os.environ.get(REMOTE_TOKEN_ENV) or "").strip()
+    if not url.lower().startswith("https://") or not TOKEN_RE.fullmatch(token):
+        raise CoreUnavailable()
+    return url.rstrip("/") + "/", token
+
+
 # A tool that asks the model to write something waits this long, not 15s.
 MODEL_CALL_TIMEOUT = 180.0
 
@@ -87,6 +104,9 @@ class CoreClient:
         return httpx.AsyncClient(base_url=base, timeout=timeout, **extra)
 
     async def _connection(self) -> tuple[str, str]:
+        remote = remote_dashboard()
+        if remote is not None:
+            return await self._remote_connection(*remote)
         info = dashboard_instance.read(self.data_dir)
         if info is None:
             raise CoreUnavailable()
@@ -105,6 +125,19 @@ class CoreClient:
             token = load_or_create_token(self.data_dir / AGENT_TOKEN_NAME)
         except TokenError:
             raise CoreUnavailable() from None
+        return base, token
+
+    async def _remote_connection(self, base: str, token: str) -> tuple[str, str]:
+        """Fork patch: a dashboard on a server (SELLBIRD_REMOTE_URL), reached
+        over https with the agent key from SELLBIRD_AGENT_TOKEN."""
+        try:
+            async with self._client(base) as http:
+                answer = await http.get("/api/instance")
+            ok = answer.status_code == 200 and bool(answer.json().get("instance"))
+        except (httpx.TransportError, httpx.InvalidURL, OSError, ValueError, AttributeError):
+            raise CoreUnavailable() from None
+        if not ok:
+            raise CoreUnavailable()
         return base, token
 
     async def _request(self, method: str, path: str, *, json: dict | None = None,

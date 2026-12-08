@@ -305,6 +305,10 @@ def as_text(card: dict) -> str:
 # A card may post its click straight to the dashboard on this machine (see
 # dashboard.navigate_card), for apps that don't pass its tool calls on.
 CARD_CSP = {"connectDomains": ["http://127.0.0.1:*", "http://localhost:*"]}
+# Fork patch: a card may also reach a dashboard on a server (SELLBIRD_REMOTE_URL).
+_remote = __import__("os").environ.get("SELLBIRD_REMOTE_URL", "").strip().rstrip("/")
+if _remote.lower().startswith("https://"):
+    CARD_CSP["connectDomains"].append(_remote)
 
 
 def register(server, guarded, read) -> None:
