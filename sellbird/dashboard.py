@@ -4690,6 +4690,10 @@ def _check_loopback_bind(host: str) -> str:
     name = (host or "").strip().lower()
     if name.startswith("[") and name.endswith("]"):
         name = name[1:-1]
+    # Fork patch: inside a container behind a reverse proxy, listen on every
+    # interface, but only when public hosts are configured (Host is checked).
+    if name in ("0.0.0.0", "::") and auth.public_hosts():
+        return name
     if not auth.is_loopback(name):
         raise DashboardSetupError(
             f"Refusing to listen on {host!r}: the dashboard only listens on this machine "
@@ -4703,6 +4707,9 @@ def dashboard_url(host: str = "127.0.0.1", port: int = 5555) -> str:
     never send to the server (so it stays out of logs and Referer); the
     page moves it to sessionStorage and strips it from the address bar."""
     name = _check_loopback_bind(host)
+    public = auth.public_hosts()
+    if public:
+        return f"https://{public[0]}/#token={token_store.get()}"
     try:
         if ipaddress.ip_address(name).version == 6:
             name = f"[{name}]"

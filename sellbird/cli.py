@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import os
 import subprocess
 import sys
 import textwrap
@@ -1370,7 +1371,7 @@ def main():
 
     # sellbird dashboard
     sub = subparsers.add_parser("dashboard", help="Open the web dashboard")
-    sub.add_argument("--host", default="127.0.0.1",
+    sub.add_argument("--host", default=os.environ.get("SELLBIRD_BIND", "127.0.0.1"),
                      help="Loopback address to listen on (default: 127.0.0.1; "
                           "other addresses are refused)")
     sub.add_argument("--port", type=int, default=5555, help="Port (default: 5555)")

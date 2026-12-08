@@ -280,6 +280,29 @@ def parse_host(value: str) -> str | None:
     return host.lower()
 
 
+# ── Reverse-proxy mode (fork patch) ──
+# SELLBIRD_PUBLIC_HOSTS: comma-separated hostnames a TLS-terminating reverse
+# proxy (Coolify/Traefik) forwards to this container. Requests naming one of
+# them are accepted alongside loopback ones; every other check (browser
+# provenance, bearer token, JSON bodies) is unchanged. Unset = upstream
+# behaviour, loopback only.
+PUBLIC_HOSTS_ENV = "SELLBIRD_PUBLIC_HOSTS"
+
+
+def public_hosts() -> tuple[str, ...]:
+    raw = os.environ.get(PUBLIC_HOSTS_ENV, "")
+    hosts = []
+    for item in raw.split(","):
+        name = parse_host(item.strip())
+        if name and not is_loopback(name):
+            hosts.append(name)
+    return tuple(hosts)
+
+
+def is_public_host(host: str) -> bool:
+    return bool(host) and host in public_hosts()
+
+
 def is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -497,10 +520,13 @@ class DashboardGuard:
         # 1. Host, before anything else.
         hosts = headers.get("host", [])
         host = parse_host(hosts[0]) if len(hosts) == 1 else None
-        if host is None or not is_loopback(host):
+        proxied = host is not None and is_public_host(host)
+        if host is None or not (is_loopback(host) or proxied):
             return await deny(400, "bad_host",
                               "This dashboard only answers to localhost / 127.0.0.1.")
         host_header = hosts[0].lower()
+        # Behind a TLS-terminating proxy the browser's origin is https.
+        own_origin = f"https://{host_header}" if proxied else f"http://{host_header}"
 
         # A card's click (CARD_NAV_PATH): its own rules, a pass in the body
         # instead of a token. Nothing else is reachable this way.
@@ -530,7 +556,7 @@ class DashboardGuard:
                       and headers.get("sec-fetch-mode", [""])[0] == "navigate"
                       and headers.get("sec-fetch-dest", [""])[0] == "document")
         origins = headers.get("origin", [])
-        if origins and (len(origins) != 1 or origins[0].lower() != f"http://{host_header}"):
+        if origins and (len(origins) != 1 or origins[0].lower() != own_origin):
             if not navigation:
                 return await deny(403, "cross_origin", "Cross-origin requests are refused.")
         site = headers.get("sec-fetch-site", [])

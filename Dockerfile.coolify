@@ -1,0 +1,54 @@
+# Coolify build (fork patch). Same image as ./Dockerfile, plus:
+# - SELLBIRD_HOME=/data (persistent volume: config, .env, prompts, skills, db)
+# - CLAUDE_CONFIG_DIR on a persistent volume, so the Claude login survives
+# - listens on 0.0.0.0:5555 for the reverse proxy; SELLBIRD_PUBLIC_HOSTS must
+#   be set or the dashboard refuses to start on a non-loopback address.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    SELLBIRD_HOME=/data \
+    CLAUDE_CONFIG_DIR=/home/sellbird/.claude \
+    SELLBIRD_BIND=0.0.0.0
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* /root/.cache
+
+RUN groupadd --gid 1000 sellbird \
+    && useradd --create-home --uid 1000 --gid 1000 sellbird \
+    && mkdir -p /data /home/sellbird/.claude \
+    && chown -R sellbird:sellbird /app /data /home/sellbird /ms-playwright \
+    && chmod 700 /data /home/sellbird/.claude
+
+COPY --chown=sellbird:sellbird sellbird/ sellbird/
+COPY --chown=sellbird:sellbird prompts/ prompts/
+COPY --chown=sellbird:sellbird skills/ skills/
+COPY --chown=sellbird:sellbird sellbird.yaml .
+COPY --chown=sellbird:sellbird --chmod=755 deploy/entrypoint.sh /usr/local/bin/sellbird-entrypoint
+
+USER sellbird
+ENV PATH="/home/sellbird/.local/bin:${PATH}"
+
+RUN installer="$(mktemp)" \
+    && curl -fsSL https://claude.ai/install.sh -o "$installer" \
+    && bash "$installer" \
+    && rm "$installer" \
+    && python -c "from sellbird.claude_runtime import check_cli; print(check_cli())"
+
+EXPOSE 5555
+
+HEALTHCHECK --interval=1m --timeout=10s --start-period=1m --retries=3 \
+  CMD python -c "import socket; socket.create_connection(('127.0.0.1', 5555), timeout=5).close()"
+
+ENTRYPOINT ["sellbird-entrypoint"]
+CMD ["dashboard"]

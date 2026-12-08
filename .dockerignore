@@ -10,5 +10,7 @@
 !prompts/**
 !skills/
 !skills/**
+!deploy/
+!deploy/entrypoint.sh
 **/__pycache__
 **/*.pyc
